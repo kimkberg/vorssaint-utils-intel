@@ -35,7 +35,7 @@ struct NotchUpdateControl: View {
             .fixedSize()
             .help(title)
             .accessibilityLabel(title)
-            .accessibilityHint(l10n.s.updateBannerAction)
+            .accessibilityHint(UpdateService.installsInApp ? l10n.s.updateBannerAction : "Build Yourself")
         case let .downloading(progress):
             progressIndicator(title: l10n.s.updateDownloading, fraction: progress)
         case .installing:
