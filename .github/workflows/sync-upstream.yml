@@ -1,0 +1,108 @@
+name: Sync upstream
+on:
+  schedule:
+    - cron: '17 4 * * *'
+      timezone: Europe/Berlin
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [.github/workflows/sync-upstream.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-upstream-intel
+  cancel-in-progress: false
+
+env:
+  UPSTREAM_URL: https://github.com/vorssaint/vorssaint-utils.git
+
+jobs:
+  check:
+    if: github.repository == 'kimkberg/vorssaint-utils-intel' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      revision: ${{ steps.compare.outputs.revision }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: compare
+        shell: bash
+        run: |
+          git fetch --no-tags "$UPSTREAM_URL" refs/heads/main
+          revision=$(git rev-parse FETCH_HEAD)
+          if git merge-base --is-ancestor "$revision" HEAD; then
+            echo "Already up to date at $revision." >> "$GITHUB_STEP_SUMMARY"
+          else
+            git merge-base HEAD "$revision"
+            echo "revision=$revision" >> "$GITHUB_OUTPUT"
+          fi
+
+  verify:
+    needs: check
+    if: needs.check.outputs.revision != ''
+    runs-on: macos-26-intel
+    timeout-minutes: 60
+    outputs:
+      tree: ${{ steps.candidate.outputs.tree }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - &candidate
+        name: Merge the pinned upstream commit and preserve fork workflows
+        id: candidate
+        shell: bash
+        env:
+          REVISION: ${{ needs.check.outputs.revision }}
+        run: |
+          git fetch --no-tags "$UPSTREAM_URL" "$REVISION"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git merge --no-ff --no-commit "$REVISION"
+          git restore --source=HEAD --staged --worktree -- .github/workflows
+          echo "tree=$(git write-tree)" >> "$GITHUB_OUTPUT"
+      - name: Check Intel update policy
+        shell: bash
+        run: |
+          test "$(uname -m)" = x86_64
+          service=Sources/Vorssaint/Services/Update/UpdateService.swift
+          grep -A1 -F '#if arch(x86_64)' "$service" | grep -F 'static let installsInApp = false'
+          grep -F 'guard Self.installsInApp else { return }' "$service"
+      - name: Build and test on Intel
+        shell: bash
+        run: |
+          ./build.sh
+          lipo build/Vorssaint -verify_arch x86_64
+          ./build/Vorssaint --selftest
+          ./build.sh --test
+
+  publish:
+    needs: [check, verify]
+    if: needs.verify.result == 'success' && needs.verify.outputs.tree != ''
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      # Recreate the merge on a fresh runner. Never run upstream code with write access.
+      - *candidate
+      - name: Publish only the tested tree without overwriting newer work
+        shell: bash
+        env:
+          EXPECTED_TREE: ${{ needs.verify.outputs.tree }}
+          REVISION: ${{ needs.check.outputs.revision }}
+        run: |
+          test "$(git write-tree)" = "$EXPECTED_TREE"
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
+          git commit -m "Sync upstream vorssaint/main at $REVISION"
+          git push origin HEAD:refs/heads/main
+          echo "Merged $REVISION into main after Intel verification." >> "$GITHUB_STEP_SUMMARY"
