@@ -83,19 +83,6 @@ name: Issue fix status
 # that list to be widened, and this is the shape any later bot here should take.
 
 on:
-  pull_request_target:
-    types: [opened, reopened, edited, closed]
-  workflow_run:
-    # Not `release: published`. The release is created by `gh release create`
-    # with the built-in token, and an event raised by that token does not start
-    # another workflow, so a `release` trigger here would never fire once.
-    workflows: [Release]
-    types: [completed]
-  schedule:
-    # Once a day is enough for a two-week clock, and late is as good as
-    # on time for one: GitHub queues the top of the hour heavily and runs
-    # it when it can, which costs this job nothing.
-    - cron: '0 7 * * *'
   workflow_dispatch:
 
 permissions:
